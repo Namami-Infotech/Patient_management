@@ -22,9 +22,26 @@ app.use(morgan('dev'));
 // Mobile app dynamic checkpoint & transaction APIs (open CORS)
 app.use('/api/checkpoints', cors(), checkpointRoutes);
 
+const PRIVATE_NETWORK_ORIGIN_REGEX =
+  /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?$/;
+
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map((entry) => entry.trim())
+  .filter(Boolean);
+
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    origin(origin, callback) {
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      if (process.env.NODE_ENV !== 'production' && PRIVATE_NETWORK_ORIGIN_REGEX.test(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin not allowed by CORS: ${origin}`));
+    },
     credentials: true
   })
 );
@@ -54,12 +71,13 @@ app.use((err, req, res, next) => {
 });
 
 const PORT = Number(process.env.PORT || 5000);
+const HOST = process.env.HOST || '0.0.0.0';
 
 if (require.main === module) {
   ensureAppointmentSchema()
     .then(() => {
-      app.listen(PORT, () => {
-        console.log(`Hospital Management API running on http://localhost:${PORT}`);
+      app.listen(PORT, HOST, () => {
+        console.log(`Hospital Management API running on http://localhost:${PORT} (listening on ${HOST}:${PORT})`);
       });
     })
     .catch((err) => {

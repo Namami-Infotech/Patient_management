@@ -18,10 +18,16 @@ async function syncSpecializationSessionTypes(conn, specializationText) {
     .map((s) => s.trim())
     .filter(Boolean);
   for (const name of parts) {
-    await conn.query(
-      'INSERT IGNORE INTO session_types (name, duration_minutes, description, status) VALUES (?, 45, ?, TRUE)',
-      [name, `${name} session (45 min)`]
+    const [[existing]] = await conn.query(
+      'SELECT id FROM session_types WHERE LOWER(name) = LOWER(?) LIMIT 1',
+      [name]
     );
+    if (!existing) {
+      await conn.query(
+        'INSERT INTO session_types (name, duration_minutes, description, status) VALUES (?, 45, ?, TRUE)',
+        [name, `${name} session (45 min)`]
+      );
+    }
   }
 }
 

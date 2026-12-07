@@ -17,32 +17,10 @@ async function resolvePatientIdForActor(req, requestedPatientId) {
 
 /**
  * GET /api/appointments/session-types
- * Syncs specializations from active doctor_profiles.specialization and returns all active session types.
+ * Returns all active session types.
  */
 async function listSessionTypes(req, res) {
   try {
-    const [docSpecs] = await pool.query(
-      `SELECT dp.specialization
-       FROM doctor_profiles dp
-       JOIN users u ON u.id = dp.user_id
-       WHERE u.status = 'active' AND dp.specialization IS NOT NULL AND dp.specialization <> ''`
-    );
-
-    for (const row of docSpecs) {
-      const parts = String(row.specialization)
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      for (const name of parts) {
-        await pool.query(
-          `INSERT INTO session_types (name, duration_minutes, description, status)
-           VALUES (?, 45, ?, TRUE)
-           ON DUPLICATE KEY UPDATE status = TRUE`,
-          [name, `${name} session (45 min)`]
-        );
-      }
-    }
-
     const [rows] = await pool.query('SELECT * FROM session_types WHERE status = TRUE ORDER BY name ASC');
     return res.json({ sessionTypes: rows });
   } catch (err) {
@@ -69,9 +47,9 @@ async function deleteSessionType(req, res) {
     } else {
       await pool.query('DELETE FROM session_types WHERE id = ?', [id]);
     }
-    return res.json({ message: 'Specialization removed' });
+    return res.json({ message: 'Session type removed' });
   } catch (err) {
-    return res.status(500).json({ message: 'Failed to remove specialization' });
+    return res.status(500).json({ message: 'Failed to remove session type' });
   }
 }
 
@@ -81,12 +59,31 @@ async function deleteSessionType(req, res) {
 async function createSessionType(req, res) {
   try {
     const { name, description } = req.body;
-    if (!name || !name.trim()) {
+    const trimmedName = String(name || '').trim();
+    if (!trimmedName) {
       return res.status(400).json({ message: 'Session type name is required' });
     }
+    const nextDescription = description || `${trimmedName} therapy session (45 min)`;
+
+    const [[existing]] = await pool.query(
+      'SELECT * FROM session_types WHERE LOWER(name) = LOWER(?) LIMIT 1',
+      [trimmedName]
+    );
+    if (existing) {
+      if (existing.status) {
+        return res.status(409).json({ message: 'Session type already exists' });
+      }
+      await pool.query(
+        'UPDATE session_types SET name = ?, status = TRUE, description = ? WHERE id = ?',
+        [trimmedName, nextDescription, existing.id]
+      );
+      const [[reactivated]] = await pool.query('SELECT * FROM session_types WHERE id = ?', [existing.id]);
+      return res.status(201).json({ sessionType: reactivated });
+    }
+
     const [ins] = await pool.query(
       'INSERT INTO session_types (name, duration_minutes, description, status) VALUES (?, 45, ?, TRUE)',
-      [name.trim(), description || `${name.trim()} therapy session (45 min)`]
+      [trimmedName, nextDescription]
     );
     const [[created]] = await pool.query('SELECT * FROM session_types WHERE id = ?', [ins.insertId]);
     return res.status(201).json({ sessionType: created });
