@@ -116,9 +116,7 @@ async function ensureAppointmentSchema() {
     'patient_reports',
     'patient_report_fields'
   ];
-  for (const tbl of legacyTables) {
-    await pool.query(`DROP TABLE IF EXISTS \`${tbl}\``);
-  }
+ 
 
   // Refresh token storage for access + refresh token rotation & revocation
   await pool.query(`
