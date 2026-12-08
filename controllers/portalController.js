@@ -128,6 +128,7 @@ async function markSessionAttendance(req, res) {
 
 /**
  * GET /api/portal/patient/overview
+ * Optional query params: ?search=...&status=...&date=YYYY-MM-DD
  */
 async function getPatientOverview(req, res) {
   try {
@@ -136,6 +137,7 @@ async function getPatientOverview(req, res) {
       return res.status(404).json({ message: 'Patient profile not found' });
     }
     const patientId = patRows[0].id;
+    const { search, status, date } = req.query;
 
     const [assignments] = await pool.query(
       `SELECT
@@ -160,6 +162,29 @@ async function getPatientOverview(req, res) {
       [patientId]
     );
 
+    const sessionClauses = ['a.patient_id = ?'];
+    const sessionParams = [patientId];
+
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    if (normalizedStatus && normalizedStatus !== 'all') {
+      sessionClauses.push('a.status = ?');
+      sessionParams.push(normalizedStatus);
+    }
+
+    if (date && String(date).trim()) {
+      sessionClauses.push('a.appointment_date = ?');
+      sessionParams.push(String(date).trim());
+    }
+
+    const trimmedSearch = String(search || '').trim();
+    if (trimmedSearch) {
+      const like = `%${trimmedSearch}%`;
+      sessionClauses.push(
+        "(du.name LIKE ? OR st.name LIKE ? OR COALESCE(a.notes, '') LIKE ? OR DATE_FORMAT(a.appointment_date, '%Y-%m-%d') LIKE ?)"
+      );
+      sessionParams.push(like, like, like, like);
+    }
+
     const [sessions] = await pool.query(
       `SELECT
           a.id,
@@ -177,10 +202,10 @@ async function getPatientOverview(req, res) {
        JOIN doctor_profiles dp ON dp.id = a.doctor_id
        JOIN users du ON du.id = dp.user_id
        JOIN session_types st ON st.id = a.session_type_id
-       WHERE a.patient_id = ?
+       WHERE ${sessionClauses.join(' AND ')}
        ORDER BY a.appointment_date DESC, a.start_time ASC
        LIMIT 100`,
-      [patientId]
+      sessionParams
     );
 
     const [notifications] = await pool.query(
