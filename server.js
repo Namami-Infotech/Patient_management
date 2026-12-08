@@ -14,37 +14,14 @@ const portalRoutes = require('./routes/portalRoutes');
 const checkpointRoutes = require('./routes/checkpointRoutes');
 
 const app = express();
-
-app.use(helmet());
+app.use(helmet({ crossOriginResourcePolicy: false }));
 app.use(express.json());
 app.use(morgan('dev'));
+app.use(cors());
+app.options('*', cors());
 
-// Mobile app dynamic checkpoint & transaction APIs (open CORS)
-app.use('/api/checkpoints', cors(), checkpointRoutes);
-
-const PRIVATE_NETWORK_ORIGIN_REGEX =
-  /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?$/;
-
-const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
-  .split(',')
-  .map((entry) => entry.trim())
-  .filter(Boolean);
-
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin) return callback(null, true);
-      if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-      if (process.env.NODE_ENV !== 'production' && PRIVATE_NETWORK_ORIGIN_REGEX.test(origin)) {
-        return callback(null, true);
-      }
-      return callback(new Error(`Origin not allowed by CORS: ${origin}`));
-    },
-    credentials: true
-  })
-);
+// Mobile app dynamic checkpoint & transaction APIs
+app.use('/api/checkpoints', checkpointRoutes);
 
 app.get('/health', async (req, res) => {
   try {
