@@ -5,9 +5,19 @@ const {
   computeEndTime,
   timesOverlap,
   expandDateRange,
-  getStandardClinicSlots
+  getStandardClinicSlots,
+  isSlotInPast
 } = require('../utils/timeUtils');
 const { doctorHasAnySpecialization } = require('../utils/specializationUtils');
+
+test('blocks past dates and past or started time slots on today', () => {
+  const now = { date: '2026-12-08', minutes: 16 * 60 + 27 }; // 16:27
+  assert.equal(isSlotInPast('2026-12-07', '17:15:00', now), true);
+  assert.equal(isSlotInPast('2026-12-08', '12:00:00', now), true);
+  assert.equal(isSlotInPast('2026-12-08', '15:45:00', now), true);
+  assert.equal(isSlotInPast('2026-12-08', '16:30:00', now), false);
+  assert.equal(isSlotInPast('2026-12-09', '09:00:00', now), false);
+});
 
 test('computes fixed 45-minute end time accurately', () => {
   assert.equal(FIXED_CLASS_DURATION_MINUTES, 45);

@@ -102,6 +102,29 @@ function getStandardClinicSlots() {
   return slots;
 }
 
+function getNowInClinicTz(timeZone = process.env.CLINIC_TIMEZONE || 'Asia/Kolkata') {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  });
+  const parts = Object.fromEntries(formatter.formatToParts(new Date()).map((p) => [p.type, p.value]));
+  const date = `${parts.year}-${parts.month}-${parts.day}`;
+  const minutes = Number(parts.hour) * 60 + Number(parts.minute);
+  return { date, minutes };
+}
+
+function isSlotInPast(dateStr, startTimeStr, now = getNowInClinicTz()) {
+  if (!dateStr || !startTimeStr) return false;
+  if (dateStr < now.date) return true;
+  if (dateStr > now.date) return false;
+  return timeToMinutes(startTimeStr) <= now.minutes;
+}
+
 module.exports = {
   FIXED_CLASS_DURATION_MINUTES,
   timeToMinutes,
@@ -111,5 +134,7 @@ module.exports = {
   timesOverlap,
   expandDateRange,
   addDays,
-  getStandardClinicSlots
+  getStandardClinicSlots,
+  getNowInClinicTz,
+  isSlotInPast
 };

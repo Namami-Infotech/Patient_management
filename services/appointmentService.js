@@ -5,7 +5,9 @@ const {
   computeEndTime,
   timesOverlap,
   addDays,
-  getStandardClinicSlots
+  getStandardClinicSlots,
+  getNowInClinicTz,
+  isSlotInPast
 } = require('../utils/timeUtils');
 const { doctorHasAnySpecialization } = require('../utils/specializationUtils');
 
@@ -70,7 +72,7 @@ async function checkAppointmentConflicts(
      JOIN users pu ON pu.id = pp.user_id
      WHERE a.doctor_id = ?
        AND a.appointment_date = ?
-       AND a.status = 'scheduled'
+       AND a.status IN ('scheduled', 'completed')
        AND a.start_time < ?
        AND a.end_time > ?
        ${docExcludeSql}
@@ -104,7 +106,7 @@ async function checkAppointmentConflicts(
      JOIN session_types st ON st.id = a.session_type_id
      WHERE a.patient_id = ?
        AND a.appointment_date = ?
-       AND a.status = 'scheduled'
+       AND a.status IN ('scheduled', 'completed')
        AND a.start_time < ?
        AND a.end_time > ?
        ${patExcludeSql}
@@ -172,26 +174,29 @@ async function getDoctorSlotsForDate({ doctorId, patientId, date }) {
   const patientOnLeave = patientUserId ? leaves.some((l) => l.user_id === patientUserId) : false;
 
   const [doctorBooked] = await pool.query(
-    `SELECT a.start_time, a.end_time
+    `SELECT a.patient_id, a.status, a.start_time, a.end_time, st.name AS session_type_name
      FROM appointments a
-     WHERE a.doctor_id = ? AND a.appointment_date = ? AND a.status = 'scheduled'`,
+     JOIN session_types st ON st.id = a.session_type_id
+     WHERE a.doctor_id = ? AND a.appointment_date = ? AND a.status IN ('scheduled', 'completed', 'absent')
+     ORDER BY FIELD(a.status, 'scheduled', 'completed', 'absent') ASC`,
     [doctorId, date]
   );
 
   let patientBooked = [];
   if (patientId) {
     const [pRows] = await pool.query(
-      `SELECT a.start_time, a.end_time, st.name AS session_type_name, du.name AS doctor_name
+      `SELECT a.start_time, a.end_time, a.status, st.name AS session_type_name, du.name AS doctor_name
        FROM appointments a
        JOIN session_types st ON st.id = a.session_type_id
        JOIN doctor_profiles dp ON dp.id = a.doctor_id
        JOIN users du ON du.id = dp.user_id
-       WHERE a.patient_id = ? AND a.appointment_date = ? AND a.status = 'scheduled'`,
+       WHERE a.patient_id = ? AND a.appointment_date = ? AND a.status IN ('scheduled', 'completed')`,
       [patientId, date]
     );
     patientBooked = pRows;
   }
 
+  const now = getNowInClinicTz();
   const standardSlots = getStandardClinicSlots();
   const slots = standardSlots.map((slot) => {
     if (doctorOnLeave) {
@@ -200,8 +205,18 @@ async function getDoctorSlotsForDate({ doctorId, patientId, date }) {
     if (patientOnLeave) {
       return { ...slot, availability: 'patient_leave', reason: 'Patient on approved leave' };
     }
-    const docHit = doctorBooked.find((b) => timesOverlap(slot.start_time, slot.end_time, b.start_time, b.end_time));
+    const docHits = doctorBooked.filter((b) => timesOverlap(slot.start_time, slot.end_time, b.start_time, b.end_time));
+    const docHit =
+      docHits.find((b) => b.status === 'scheduled' || b.status === 'completed') ||
+      docHits.find((b) => patientId && Number(b.patient_id) === Number(patientId) && b.status === 'absent');
     if (docHit) {
+      const ownSlot = patientId && Number(docHit.patient_id) === Number(patientId);
+      if (ownSlot && docHit.status === 'completed') {
+        return { ...slot, availability: 'completed', reason: `Visited (${docHit.session_type_name})` };
+      }
+      if (ownSlot && docHit.status === 'absent') {
+        return { ...slot, availability: 'absent', reason: `Absent (${docHit.session_type_name})` };
+      }
       return { ...slot, availability: 'doctor_booked', reason: 'Doctor already booked' };
     }
     const patHit = patientBooked.find((b) => timesOverlap(slot.start_time, slot.end_time, b.start_time, b.end_time));
@@ -211,6 +226,9 @@ async function getDoctorSlotsForDate({ doctorId, patientId, date }) {
         availability: 'patient_conflict',
         reason: `Patient already booked (${patHit.session_type_name} with ${patHit.doctor_name})`
       };
+    }
+    if (isSlotInPast(date, slot.start_time, now)) {
+      return { ...slot, availability: 'past', reason: 'Time slot has already passed' };
     }
     return { ...slot, availability: 'available', reason: null };
   });
@@ -283,12 +301,13 @@ async function getPlannerCalendar({ sessionTypeId, sessionTypeIds = [], showAll 
   let doctorAppointments = [];
   if (doctorIds.length) {
     const [dAppts] = await pool.query(
-      `SELECT a.doctor_id, a.patient_id, a.start_time, a.end_time, st.name AS session_type_name, pu.name AS patient_name
+      `SELECT a.doctor_id, a.patient_id, a.start_time, a.end_time, a.status, st.name AS session_type_name, pu.name AS patient_name
        FROM appointments a
        JOIN session_types st ON st.id = a.session_type_id
        JOIN patient_profiles pp ON pp.id = a.patient_id
        JOIN users pu ON pu.id = pp.user_id
-       WHERE a.doctor_id IN (?) AND a.appointment_date = ? AND a.status = 'scheduled'`,
+       WHERE a.doctor_id IN (?) AND a.appointment_date = ? AND a.status IN ('scheduled', 'completed', 'absent')
+       ORDER BY FIELD(a.status, 'scheduled', 'completed', 'absent') ASC`,
       [doctorIds, date]
     );
     doctorAppointments = dAppts;
@@ -297,12 +316,12 @@ async function getPlannerCalendar({ sessionTypeId, sessionTypeIds = [], showAll 
   let patientAppointments = [];
   if (patientId) {
     const [pAppts] = await pool.query(
-      `SELECT a.doctor_id, a.start_time, a.end_time, st.name AS session_type_name, du.name AS doctor_name
+      `SELECT a.doctor_id, a.start_time, a.end_time, a.status, st.name AS session_type_name, du.name AS doctor_name
        FROM appointments a
        JOIN session_types st ON st.id = a.session_type_id
        JOIN doctor_profiles dp ON dp.id = a.doctor_id
        JOIN users du ON du.id = dp.user_id
-       WHERE a.patient_id = ? AND a.appointment_date = ? AND a.status = 'scheduled'`,
+       WHERE a.patient_id = ? AND a.appointment_date = ? AND a.status IN ('scheduled', 'completed')`,
       [patientId, date]
     );
     patientAppointments = pAppts;
@@ -321,6 +340,7 @@ async function getPlannerCalendar({ sessionTypeId, sessionTypeIds = [], showAll 
   }
 
   const patientOnLeave = patientUserId ? approvedLeaves.some((l) => l.user_id === patientUserId) : false;
+  const now = getNowInClinicTz();
   const standardSlots = getStandardClinicSlots();
 
   let bookedCount = 0;
@@ -334,9 +354,12 @@ async function getPlannerCalendar({ sessionTypeId, sessionTypeIds = [], showAll 
     const cells = {};
     for (const doc of doctors) {
       const docOnLeave = approvedLeaves.some((l) => l.user_id === doc.user_id);
-      const docHit = doctorAppointments.find(
+      const docHits = doctorAppointments.filter(
         (b) => b.doctor_id === doc.doctor_id && timesOverlap(slot.start_time, slot.end_time, b.start_time, b.end_time)
       );
+      const docHit =
+        docHits.find((b) => b.status === 'scheduled' || b.status === 'completed') ||
+        docHits.find((b) => patientId && Number(b.patient_id) === Number(patientId) && b.status === 'absent');
 
       if (docOnLeave || patientOnLeave) {
         cells[doc.doctor_id] = {
@@ -346,22 +369,48 @@ async function getPlannerCalendar({ sessionTypeId, sessionTypeIds = [], showAll 
           reason: docOnLeave ? 'Doctor is on approved leave' : 'Patient is on approved leave'
         };
       } else if (docHit) {
-        bookedCount += 1;
         const bookedWithThisPatient = patientId && Number(docHit.patient_id) === Number(patientId);
-        cells[doc.doctor_id] = {
-          doctor_id: doc.doctor_id,
-          availability: bookedWithThisPatient ? 'conflict' : 'booked',
-          label: bookedWithThisPatient ? 'Confirmed' : 'Doctor Busy',
-          reason: bookedWithThisPatient
-            ? `Confirmed (${docHit.session_type_name})`
-            : `Doctor busy (${docHit.session_type_name})`
-        };
+        if (docHit.status === 'completed') {
+          bookedCount += 1;
+          cells[doc.doctor_id] = {
+            doctor_id: doc.doctor_id,
+            availability: bookedWithThisPatient ? 'completed' : 'booked',
+            label: bookedWithThisPatient ? 'Visited' : 'Doctor Busy',
+            reason: bookedWithThisPatient
+              ? `Visited (${docHit.session_type_name})`
+              : `Doctor busy (${docHit.session_type_name})`
+          };
+        } else if (docHit.status === 'absent' && bookedWithThisPatient) {
+          cells[doc.doctor_id] = {
+            doctor_id: doc.doctor_id,
+            availability: 'absent',
+            label: 'Absent',
+            reason: `Absent (${docHit.session_type_name})`
+          };
+        } else {
+          bookedCount += 1;
+          cells[doc.doctor_id] = {
+            doctor_id: doc.doctor_id,
+            availability: bookedWithThisPatient ? 'conflict' : 'booked',
+            label: bookedWithThisPatient ? 'Confirmed' : 'Doctor Busy',
+            reason: bookedWithThisPatient
+              ? `Confirmed (${docHit.session_type_name})`
+              : `Doctor busy (${docHit.session_type_name})`
+          };
+        }
       } else if (patHit) {
         cells[doc.doctor_id] = {
           doctor_id: doc.doctor_id,
           availability: 'conflict',
           label: 'Patient Busy',
           reason: `Patient has ${patHit.session_type_name} with ${patHit.doctor_name}`
+        };
+      } else if (isSlotInPast(date, slot.start_time, now)) {
+        cells[doc.doctor_id] = {
+          doctor_id: doc.doctor_id,
+          availability: 'past',
+          label: 'Passed',
+          reason: 'This time slot has already passed'
         };
       } else {
         availableCount += 1;
@@ -642,6 +691,13 @@ async function bookSlotWithinTx(
 ) {
   const normalizedStart = normalizeTime(startTime);
   const endTime = computeEndTime(normalizedStart, FIXED_CLASS_DURATION_MINUTES);
+
+  if (isSlotInPast(appointmentDate, normalizedStart)) {
+    throw Object.assign(
+      new Error('Cannot book a past date or time slot. Please choose an upcoming time slot.'),
+      { statusCode: 400 }
+    );
+  }
 
   let resolvedSessionTypeId = Number(sessionTypeId);
   let resolvedPatientId = Number(patientId);
