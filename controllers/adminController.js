@@ -2,6 +2,7 @@ const bcrypt = require('bcryptjs');
 const pool = require('../config/database');
 const appointmentService = require('../services/appointmentService');
 const { getStandardClinicSlots } = require('../utils/timeUtils');
+const { doctorHasAnySpecialization } = require('../utils/specializationUtils');
 
 function normalizeAndValidatePhone(rawPhone) {
   const normalized = String(rawPhone || '').replace(/\D/g, '');
@@ -146,9 +147,28 @@ async function getDashboardStats(req, res) {
 
 /**
  * GET /api/admin/doctors
+ * Optional query params: ?search=...&specialization=...&status=active|inactive
  */
 async function listDoctors(req, res) {
   try {
+    const { search, status, specialization, spec } = req.query;
+    const clauses = [];
+    const params = [];
+
+    const trimmedSearch = String(search || '').trim();
+    if (trimmedSearch) {
+      const like = `%${trimmedSearch}%`;
+      clauses.push("(u.name LIKE ? OR COALESCE(dp.specialization, '') LIKE ? OR u.phone LIKE ? OR COALESCE(u.email, '') LIKE ?)");
+      params.push(like, like, like, like);
+    }
+
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    if (normalizedStatus && normalizedStatus !== 'all') {
+      clauses.push('u.status = ?');
+      params.push(normalizedStatus);
+    }
+
+    const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const [rows] = await pool.query(
       `SELECT
           dp.id AS doctor_id,
@@ -166,10 +186,18 @@ async function listDoctors(req, res) {
            WHERE a.doctor_id = dp.id AND a.status = 'scheduled') AS active_patients
        FROM doctor_profiles dp
        JOIN users u ON u.id = dp.user_id
-       ORDER BY u.created_at DESC, dp.id DESC`
+       ${whereSql}
+       ORDER BY u.created_at DESC, dp.id DESC`,
+      params
     );
 
-    return res.json({ doctors: rows });
+    const specFilter = String(specialization || spec || '').trim();
+    const doctors =
+      specFilter && specFilter.toLowerCase() !== 'all'
+        ? rows.filter((doc) => doctorHasAnySpecialization(doc.specialization, [specFilter]))
+        : rows;
+
+    return res.json({ doctors });
   } catch (err) {
     return res.status(500).json({ message: 'Failed to fetch doctors' });
   }
@@ -345,9 +373,28 @@ async function updateDoctor(req, res) {
 
 /**
  * GET /api/admin/patients
+ * Optional query params: ?search=...&status=active|inactive
  */
 async function listPatients(req, res) {
   try {
+    const { search, status } = req.query;
+    const clauses = [];
+    const params = [];
+
+    const trimmedSearch = String(search || '').trim();
+    if (trimmedSearch) {
+      const like = `%${trimmedSearch}%`;
+      clauses.push("(pp.patient_code LIKE ? OR u.name LIKE ? OR u.phone LIKE ? OR COALESCE(u.email, '') LIKE ?)");
+      params.push(like, like, like, like);
+    }
+
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    if (normalizedStatus && normalizedStatus !== 'all') {
+      clauses.push('u.status = ?');
+      params.push(normalizedStatus);
+    }
+
+    const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const [rows] = await pool.query(
       `SELECT
           pp.id AS patient_id,
@@ -363,7 +410,9 @@ async function listPatients(req, res) {
           pp.address
        FROM patient_profiles pp
        JOIN users u ON u.id = pp.user_id
-       ORDER BY pp.id DESC`
+       ${whereSql}
+       ORDER BY pp.id DESC`,
+      params
     );
 
     const summaryMap = await appointmentService.getPatientSessionSummaryMap(
