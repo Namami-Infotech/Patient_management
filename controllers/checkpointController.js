@@ -482,11 +482,20 @@ async function getCheckpoints(req, res) {
     const typeMap = await loadTypeDefinitions();
 
     // 5. Fetch active checkpoints matching menu checkpoint IDs.
-    const [checkpointRows] = await pool.query(
+    // const [checkpointRows] = await pool.query(
+    //   `
+    //     SELECT *
+    //     FROM checkpoints
+    //      WHERE CheckpointId IN (?) AND Active = 1
+    //   `,
+    //   [orderedIds]
+    // );
+
+        const [checkpointRows] = await pool.query(
       `
         SELECT *
         FROM checkpoints
-        WHERE CheckpointId IN (?) AND Active = 1
+        WHERE CheckpointId IN (?)
       `,
       [orderedIds]
     );
